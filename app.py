@@ -66,10 +66,10 @@ COMPONENT_COLORS = {
 def load_data(sample_fraction=0.3):
     """Charger les données"""
     try:
-        telemetry = pd.read_csv('PdM_telemetry.csv', parse_dates=['datetime'])
-        errors = pd.read_csv('PdM_errors.csv', parse_dates=['datetime'])
-        failures = pd.read_csv('PdM_failures.csv', parse_dates=['datetime'])
-        machines = pd.read_csv('PdM_machines.csv')
+        telemetry = pd.read_csv('data/raw/PdM_telemetry.csv', parse_dates=['datetime'])
+        errors = pd.read_csv('data/raw/PdM_errors.csv', parse_dates=['datetime'])
+        failures = pd.read_csv('data/raw/PdM_failures.csv', parse_dates=['datetime'])
+        machines = pd.read_csv('data/raw/PdM_machines.csv')
         
         if len(telemetry) > 100000:
             st.sidebar.info(f"📊 Télémétrie échantillonnée à {sample_fraction*100:.0f}%")

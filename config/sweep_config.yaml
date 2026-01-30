@@ -1,0 +1,29 @@
+# Hyperparameter Sweep Configuration for W&B
+# This implements Phase 3 of the MLOps lifecycle: Hyperparameter Optimization
+
+project: predictive-maintenance-mlops
+program: train_pipeline_mlops_fixed.py
+method: bayes  # Bayesian optimization for intelligent search
+
+metric:
+  name: avg_f1
+  goal: maximize
+
+parameters:
+  min_support:
+    min: 0.01
+    max: 0.10
+  
+  min_confidence:
+    min: 0.50
+    max: 0.80
+  
+  window_days:
+    values: [5, 7, 10, 14]
+  
+  algorithm:
+    values: ['fpgrowth', 'apriori']
+
+early_terminate:
+  type: hyperband
+  min_iter: 3

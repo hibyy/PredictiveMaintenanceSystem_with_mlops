@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.pyc
+
+# Data
+data/
+*.csv
+*.json
+
+# Models
+models/
+
+# W&B local files
+wandb/
+
+# Environment variables
+.env
