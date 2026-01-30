@@ -1,6 +1,6 @@
 """
 Complete MLOps Pipeline for Predictive Maintenance
-Fixed version with proper W&B run management
+Full W&B Integration with Proper Association Rule Evaluation
 
 Author: Your Team
 Course: SEDS - Software Engineering for Data Science
@@ -16,13 +16,18 @@ warnings.filterwarnings('ignore')
 
 from mlxtend.frequent_patterns import apriori, fpgrowth, association_rules
 from mlxtend.preprocessing import TransactionEncoder
-from sklearn.metrics import precision_score, recall_score, f1_score
 import joblib
 import json
 import os
+import matplotlib.pyplot as plt
+import seaborn as sns
 
 # Set W&B API key
 os.environ['WANDB_API_KEY'] = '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'
+
+# Set style for better visualizations
+plt.style.use('seaborn-v0_8-darkgrid')
+sns.set_palette("husl")
 
 # ============================================================================
 # CONFIGURATION
@@ -36,24 +41,25 @@ COMPONENT_NAMES = {
 }
 
 PROJECT_NAME = "predictive-maintenance-mlops"
-ENTITY_NAME = "meriemkhedir"  # Your W&B username
+ENTITY_NAME = "meriemkhedir"
 
 # ============================================================================
-# PHASE 1: DATA VERSIONING WITH ARTIFACTS
+# PHASE 1: DATA VERSIONING WITH COMPREHENSIVE LOGGING
 # ============================================================================
 
 def load_and_version_data(sample_fraction=0.3):
     """
-    Load data and create W&B Artifacts for version control
+    Load data and create W&B Artifacts with comprehensive visualization
     """
     print("\n" + "="*80)
     print("📦 PHASE 1: DATA VERSIONING WITH W&B ARTIFACTS")
     print("="*80)
     
-    # Initialize run for data preparation
     run = wandb.init(
+        project=PROJECT_NAME,
+        entity=ENTITY_NAME,
         job_type="prepare-data",
-        name="data-preparation-v1",
+        name=f"data-preparation-{time.strftime('%Y%m%d-%H%M%S')}",
         config={
             "sample_fraction": sample_fraction,
             "window_days": 7,
@@ -75,7 +81,69 @@ def load_and_version_data(sample_fraction=0.3):
         print(f"   ✓ Failures: {len(failures):,} records")
         print(f"   ✓ Machines: {len(machines):,} machines")
         
-        # Sample telemetry data intelligently
+        # === DATASET OVERVIEW VISUALIZATIONS ===
+        fig, axes = plt.subplots(2, 3, figsize=(20, 12))
+        
+        # 1. Failures by component
+        failures_temp = failures.copy()
+        failures_temp['component'] = failures_temp['failure'].map(COMPONENT_NAMES)
+        failure_counts = failures_temp['component'].value_counts()
+        axes[0, 0].bar(failure_counts.index, failure_counts.values, color='coral')
+        axes[0, 0].set_title('Failures by Component', fontsize=14, fontweight='bold')
+        axes[0, 0].set_xlabel('Component')
+        axes[0, 0].set_ylabel('Count')
+        axes[0, 0].tick_params(axis='x', rotation=45)
+        for i, v in enumerate(failure_counts.values):
+            axes[0, 0].text(i, v + 2, str(v), ha='center', va='bottom')
+        
+        # 2. Errors distribution
+        error_counts = errors['errorID'].value_counts().head(10)
+        axes[0, 1].barh(error_counts.index, error_counts.values, color='skyblue')
+        axes[0, 1].set_title('Top 10 Error Types', fontsize=14, fontweight='bold')
+        axes[0, 1].set_xlabel('Count')
+        axes[0, 1].set_ylabel('Error ID')
+        
+        # 3. Machine age distribution
+        axes[0, 2].hist(machines['age'], bins=20, color='lightgreen', edgecolor='black')
+        axes[0, 2].set_title('Machine Age Distribution', fontsize=14, fontweight='bold')
+        axes[0, 2].set_xlabel('Age (years)')
+        axes[0, 2].set_ylabel('Frequency')
+        
+        # 4. Telemetry timeline
+        telemetry_daily = telemetry.groupby(telemetry['datetime'].dt.date).size()
+        axes[1, 0].plot(telemetry_daily.index, telemetry_daily.values, color='purple', linewidth=2)
+        axes[1, 0].set_title('Telemetry Records Over Time', fontsize=14, fontweight='bold')
+        axes[1, 0].set_xlabel('Date')
+        axes[1, 0].set_ylabel('Records')
+        axes[1, 0].tick_params(axis='x', rotation=45)
+        
+        # 5. Machine model distribution
+        model_counts = machines['model'].value_counts()
+        axes[1, 1].pie(model_counts.values, labels=model_counts.index, autopct='%1.1f%%', startangle=90)
+        axes[1, 1].set_title('Machine Model Distribution', fontsize=14, fontweight='bold')
+        
+        # 6. Sensor readings distribution
+        sensor_data = telemetry[['volt', 'rotate', 'pressure', 'vibration']].describe().loc[['mean', 'std', 'min', 'max']].T
+        axes[1, 2].axis('off')
+        table_data = []
+        for sensor in sensor_data.index:
+            table_data.append([sensor, f"{sensor_data.loc[sensor, 'mean']:.2f}", 
+                             f"{sensor_data.loc[sensor, 'std']:.2f}",
+                             f"{sensor_data.loc[sensor, 'min']:.2f}",
+                             f"{sensor_data.loc[sensor, 'max']:.2f}"])
+        table = axes[1, 2].table(cellText=table_data, 
+                                colLabels=['Sensor', 'Mean', 'Std', 'Min', 'Max'],
+                                cellLoc='center', loc='center')
+        table.auto_set_font_size(False)
+        table.set_fontsize(10)
+        table.scale(1, 2)
+        axes[1, 2].set_title('Sensor Statistics Summary', fontsize=14, fontweight='bold', pad=20)
+        
+        plt.tight_layout()
+        wandb.log({"dataset_overview": wandb.Image(fig)})
+        plt.close()
+        
+        # Sample telemetry
         print(f"\n🔄 Sampling telemetry at {sample_fraction*100:.0f}%...")
         sampled_telemetry = []
         for machine_id in telemetry['machineID'].unique():
@@ -86,57 +154,43 @@ def load_and_version_data(sample_fraction=0.3):
             )
         telemetry = pd.concat(sampled_telemetry).sort_values(['machineID', 'datetime']).reset_index(drop=True)
         
-        # Add component names
         failures['component'] = failures['failure'].map(COMPONENT_NAMES)
         
-        # Create directories
-        os.makedirs('data/processed', exist_ok=True)
-        
         # Save processed data
+        os.makedirs('data/processed', exist_ok=True)
         print("\n💾 Saving processed data...")
         telemetry.to_csv('data/processed/telemetry_sampled.csv', index=False)
         errors.to_csv('data/processed/errors.csv', index=False)
         failures.to_csv('data/processed/failures.csv', index=False)
         machines.to_csv('data/processed/machines.csv', index=False)
         
-        # Log dataset statistics
+        # Log comprehensive statistics
         dataset_stats = {
             "telemetry_records": len(telemetry),
             "error_records": len(errors),
             "failure_records": len(failures),
             "unique_machines": telemetry['machineID'].nunique(),
             "sample_fraction": sample_fraction,
-            "date_range_days": (telemetry['datetime'].max() - telemetry['datetime'].min()).days
+            "date_range_days": (telemetry['datetime'].max() - telemetry['datetime'].min()).days,
+            "avg_voltage": float(telemetry['volt'].mean()),
+            "avg_rotation": float(telemetry['rotate'].mean()),
+            "avg_pressure": float(telemetry['pressure'].mean()),
+            "avg_vibration": float(telemetry['vibration'].mean())
         }
         
         wandb.log(dataset_stats)
         
-        # Create summary table
-        summary_df = pd.DataFrame([dataset_stats])
-        wandb.log({"dataset_summary": wandb.Table(dataframe=summary_df)})
-        
-        # Create W&B Artifact for versioned dataset
-        print("\n📦 Creating W&B Artifact...")
+        # Create artifact
         artifact = wandb.Artifact(
             name="maintenance-dataset",
             type="dataset",
             description=f"Sampled predictive maintenance dataset ({sample_fraction*100:.0f}%)",
-            metadata={
-                "telemetry_size": len(telemetry),
-                "failures": len(failures),
-                "machines": telemetry['machineID'].nunique(),
-                "version": "1.0"
-            }
+            metadata=dataset_stats
         )
-        
-        # Add all processed files to artifact
         artifact.add_dir('data/processed')
-        
-        # Log artifact to W&B
-        run.log_artifact(artifact)
+        run.log_artifact(artifact, aliases=["latest", "v1.0", "production"])
         
         print("   ✅ Data versioned successfully!")
-        print(f"   📊 View at: https://wandb.ai/{ENTITY_NAME}/{PROJECT_NAME}")
         
         return telemetry, errors, failures, machines
         
@@ -149,7 +203,7 @@ def load_and_version_data(sample_fraction=0.3):
 # ============================================================================
 
 def calculate_thresholds(telemetry):
-    """Calculate quartile-based thresholds for discretization"""
+    """Calculate quartile-based thresholds"""
     return {
         'volt': {'low': telemetry['volt'].quantile(0.25), 'high': telemetry['volt'].quantile(0.75)},
         'rotate': {'low': telemetry['rotate'].quantile(0.25), 'high': telemetry['rotate'].quantile(0.75)},
@@ -162,34 +216,28 @@ def create_discrete_events(row, thresholds):
     """Convert continuous sensor values to discrete events"""
     events = []
     
-    # Voltage events
     if row['volt'] < thresholds['volt']['low']:
         events.append('volt_low')
     elif row['volt'] > thresholds['volt']['high']:
         events.append('volt_high')
     
-    # Rotation events
     if row['rotate'] < thresholds['rotate']['low']:
         events.append('rotate_low')
     elif row['rotate'] > thresholds['rotate']['high']:
         events.append('rotate_high')
     
-    # Pressure events
     if row['pressure'] < thresholds['pressure']['low']:
         events.append('pressure_low')
     elif row['pressure'] > thresholds['pressure']['high']:
         events.append('pressure_high')
     
-    # Vibration events
     if row['vibration'] < thresholds['vibration']['low']:
         events.append('vibration_low')
     elif row['vibration'] > thresholds['vibration']['high']:
         events.append('vibration_high')
     
-    # Machine model
     events.append(f"machine_{row['model']}")
     
-    # Age categories
     if row['age'] > 15:
         events.append('age_old')
     elif row['age'] > 10:
@@ -201,9 +249,7 @@ def create_discrete_events(row, thresholds):
 
 
 def create_transactions(telemetry, errors, failures, machines, window_days=7):
-    """
-    Create transactions for association rule mining
-    """
+    """Create transactions for association rule mining"""
     print("\n" + "="*80)
     print("🔧 PHASE 2: FEATURE ENGINEERING & TRANSACTION CREATION")
     print("="*80)
@@ -212,22 +258,17 @@ def create_transactions(telemetry, errors, failures, machines, window_days=7):
         project=PROJECT_NAME,
         entity=ENTITY_NAME,
         job_type="feature-engineering",
-        name="create-transactions-v1",
+        name=f"create-transactions-{time.strftime('%Y%m%d-%H%M%S')}",
         config={"window_days": window_days},
         tags=["feature-engineering"]
     )
     
     try:
-        print(f"\n🔄 Creating transactions with {window_days}-day window...")
-        
-        # Merge telemetry with machine info
         telemetry_full = telemetry.merge(machines, on='machineID')
         thresholds = calculate_thresholds(telemetry)
         
-        # Log thresholds
         wandb.log({"thresholds": thresholds})
         
-        # Create discrete events
         print("   📊 Discretizing sensor readings...")
         telemetry_full['events'] = telemetry_full.apply(
             lambda row: create_discrete_events(row, thresholds), axis=1
@@ -236,7 +277,6 @@ def create_transactions(telemetry, errors, failures, machines, window_days=7):
         transactions = []
         labels = []
         
-        # Create transaction for each failure
         print("   🔨 Building transactions from failure windows...")
         for idx, (_, failure) in enumerate(failures.iterrows()):
             if idx % 100 == 0:
@@ -248,29 +288,24 @@ def create_transactions(telemetry, errors, failures, machines, window_days=7):
             
             start_time = failure_time - timedelta(days=window_days)
             
-            # Get telemetry events in window
             mask_telemetry = (telemetry_full['machineID'] == machine_id) & \
                             (telemetry_full['datetime'] >= start_time) & \
                             (telemetry_full['datetime'] < failure_time)
             period_telemetry = telemetry_full[mask_telemetry]
             
-            # Get error events in window
             mask_errors = (errors['machineID'] == machine_id) & \
                          (errors['datetime'] >= start_time) & \
                          (errors['datetime'] < failure_time)
             period_errors = errors[mask_errors]
             
-            # Aggregate all events
             transaction_events = set()
             for events in period_telemetry['events']:
                 if isinstance(events, list):
                     transaction_events.update(events)
             
-            # Add error events
             for error_id in period_errors['errorID']:
                 transaction_events.add(f'error_{error_id}')
             
-            # Add component as label
             transaction_events.add(component)
             
             if len(transaction_events) > 1:
@@ -279,33 +314,54 @@ def create_transactions(telemetry, errors, failures, machines, window_days=7):
         
         print(f"\n   ✅ Created {len(transactions)} transactions")
         
-        # Log transaction statistics
+        # Transaction statistics
+        transaction_lengths = [len(t) for t in transactions]
         transaction_stats = {
             "num_transactions": len(transactions),
-            "avg_transaction_length": np.mean([len(t) for t in transactions]),
-            "max_transaction_length": max([len(t) for t in transactions]),
-            "min_transaction_length": min([len(t) for t in transactions])
+            "avg_transaction_length": float(np.mean(transaction_lengths)),
+            "max_transaction_length": int(np.max(transaction_lengths)),
+            "min_transaction_length": int(np.min(transaction_lengths)),
+            "median_transaction_length": float(np.median(transaction_lengths))
         }
         wandb.log(transaction_stats)
         
-        # Save transactions
-        os.makedirs('data/processed', exist_ok=True)
+        # Visualize transaction length distribution
+        fig, axes = plt.subplots(1, 2, figsize=(15, 5))
+        
+        axes[0].hist(transaction_lengths, bins=30, color='teal', edgecolor='black')
+        axes[0].set_title('Transaction Length Distribution', fontsize=14, fontweight='bold')
+        axes[0].set_xlabel('Transaction Length')
+        axes[0].set_ylabel('Frequency')
+        axes[0].axvline(np.mean(transaction_lengths), color='red', linestyle='--', label=f'Mean: {np.mean(transaction_lengths):.1f}')
+        axes[0].legend()
+        
+        # Component distribution in transactions
+        component_counts = pd.Series(labels).value_counts()
+        axes[1].bar(component_counts.index, component_counts.values, color='orange')
+        axes[1].set_title('Component Distribution in Transactions', fontsize=14, fontweight='bold')
+        axes[1].set_xlabel('Component')
+        axes[1].set_ylabel('Count')
+        axes[1].tick_params(axis='x', rotation=45)
+        
+        plt.tight_layout()
+        wandb.log({"transaction_analysis": wandb.Image(fig)})
+        plt.close()
+        
+        # Save
         with open('data/processed/transactions.json', 'w') as f:
             json.dump(transactions, f)
-        
         with open('data/processed/labels.json', 'w') as f:
             json.dump(labels, f)
         
-        # Create artifact for transactions
-        transaction_artifact = wandb.Artifact(
+        artifact = wandb.Artifact(
             name="transactions",
             type="preprocessed-data",
             description="Transaction dataset for association rule mining",
             metadata=transaction_stats
         )
-        transaction_artifact.add_file('data/processed/transactions.json')
-        transaction_artifact.add_file('data/processed/labels.json')
-        run.log_artifact(transaction_artifact)
+        artifact.add_file('data/processed/transactions.json')
+        artifact.add_file('data/processed/labels.json')
+        run.log_artifact(artifact, aliases=["latest", "v1.0"])
         
         return transactions, labels, thresholds
         
@@ -314,13 +370,11 @@ def create_transactions(telemetry, errors, failures, machines, window_days=7):
 
 
 # ============================================================================
-# PHASE 3: MODEL TRAINING WITH EXPERIMENT TRACKING
+# PHASE 3: MODEL TRAINING WITH COMPREHENSIVE TRACKING
 # ============================================================================
 
 def train_association_rules(transactions, algorithm='fpgrowth', min_support=0.03, min_confidence=0.60):
-    """
-    Train association rules with comprehensive W&B tracking
-    """
+    """Train association rules with comprehensive W&B tracking"""
     print("\n" + "="*80)
     print(f"🧪 PHASE 3: MODEL TRAINING WITH {algorithm.upper()}")
     print("="*80)
@@ -329,7 +383,7 @@ def train_association_rules(transactions, algorithm='fpgrowth', min_support=0.03
         project=PROJECT_NAME,
         entity=ENTITY_NAME,
         job_type="train-model",
-        name=f"train-{algorithm}-v1",
+        name=f"train-{algorithm}-{time.strftime('%Y%m%d-%H%M%S')}",
         config={
             "algorithm": algorithm,
             "min_support": min_support,
@@ -340,8 +394,7 @@ def train_association_rules(transactions, algorithm='fpgrowth', min_support=0.03
     )
     
     try:
-        # Encode transactions
-        print("\n📊 Encoding transactions...")
+        # Encode
         te = TransactionEncoder()
         te_ary = te.fit(transactions).transform(transactions)
         df_encoded = pd.DataFrame(te_ary, columns=te.columns_)
@@ -358,100 +411,176 @@ def train_association_rules(transactions, algorithm='fpgrowth', min_support=0.03
             frequent_itemsets = fpgrowth(df_encoded, min_support=min_support, use_colnames=True)
         
         mining_time = time.time() - start_time
-        print(f"   ⏱️  Mining completed in {mining_time:.2f}s")
-        print(f"   ✓ Found {len(frequent_itemsets)} frequent itemsets")
         
-        # Generate association rules
-        print(f"\n🔗 Generating association rules (min_confidence={min_confidence})...")
+        # Generate rules
         rules = association_rules(frequent_itemsets, metric="confidence", min_threshold=min_confidence)
-        print(f"   ✓ Generated {len(rules)} rules")
-        
-        # Filter for failure predictions
         failure_rules = rules[rules['consequents'].apply(
             lambda x: any(comp in x for comp in COMPONENT_NAMES.values())
         )]
+        
+        print(f"   ⏱️  Mining completed in {mining_time:.2f}s")
+        print(f"   ✓ Found {len(frequent_itemsets)} frequent itemsets")
+        print(f"   ✓ Generated {len(rules)} total rules")
         print(f"   ✓ {len(failure_rules)} failure prediction rules")
         
-        # Log comprehensive metrics
+        # Log proper association rule metrics
         metrics = {
+            "algorithm": algorithm,
             "num_frequent_itemsets": len(frequent_itemsets),
             "num_total_rules": len(rules),
             "num_failure_rules": len(failure_rules),
             "mining_time_seconds": mining_time,
-            "avg_confidence": float(rules['confidence'].mean()),
-            "avg_lift": float(rules['lift'].mean()),
-            "max_confidence": float(rules['confidence'].max()),
-            "max_lift": float(rules['lift'].max()),
-            "min_confidence": float(rules['confidence'].min()),
-            "min_lift": float(rules['lift'].min())
+            "avg_support": float(failure_rules['support'].mean()),
+            "avg_confidence": float(failure_rules['confidence'].mean()),
+            "avg_lift": float(failure_rules['lift'].mean()),
+            "max_support": float(failure_rules['support'].max()),
+            "max_confidence": float(failure_rules['confidence'].max()),
+            "max_lift": float(failure_rules['lift'].max()),
+            "min_support": float(failure_rules['support'].min()),
+            "min_confidence": float(failure_rules['confidence'].min()),
+            "min_lift": float(failure_rules['lift'].min()),
+            "median_support": float(failure_rules['support'].median()),
+            "median_confidence": float(failure_rules['confidence'].median()),
+            "median_lift": float(failure_rules['lift'].median())
         }
-        
         wandb.log(metrics)
         
-        # Log top rules as table
-        top_rules = failure_rules.nlargest(20, 'confidence')[['antecedents', 'consequents', 'support', 'confidence', 'lift']]
-        top_rules['antecedents'] = top_rules['antecedents'].apply(lambda x: ', '.join(list(x)))
-        top_rules['consequents'] = top_rules['consequents'].apply(lambda x: ', '.join(list(x)))
+        # === COMPREHENSIVE VISUALIZATIONS ===
         
-        wandb.log({"top_failure_rules": wandb.Table(dataframe=top_rules)})
+        fig = plt.figure(figsize=(20, 15))
+        gs = fig.add_gridspec(3, 3, hspace=0.3, wspace=0.3)
         
-        # Create visualizations
-        import matplotlib.pyplot as plt
+        # 1. Support vs Confidence (gradient by Lift) - THE MAIN PLOT
+        ax1 = fig.add_subplot(gs[0, :2])
+        scatter = ax1.scatter(failure_rules['support'], failure_rules['confidence'], 
+                             c=failure_rules['lift'], cmap='viridis', s=100, alpha=0.6, edgecolors='black')
+        ax1.set_xlabel('Support', fontsize=12, fontweight='bold')
+        ax1.set_ylabel('Confidence', fontsize=12, fontweight='bold')
+        ax1.set_title(f'{algorithm.upper()} - Support vs Confidence (Color = Lift)', fontsize=14, fontweight='bold')
+        ax1.grid(True, alpha=0.3)
+        cbar = plt.colorbar(scatter, ax=ax1)
+        cbar.set_label('Lift', fontsize=11, fontweight='bold')
         
-        # Confidence distribution
-        fig, axes = plt.subplots(2, 2, figsize=(15, 12))
+        # 2. Top 10 Rules by Confidence
+        ax2 = fig.add_subplot(gs[0, 2])
+        top_10_rules = failure_rules.nlargest(10, 'confidence')
+        rule_labels = [f"Rule {i+1}" for i in range(len(top_10_rules))]
+        colors_top10 = plt.cm.plasma(np.linspace(0, 1, len(top_10_rules)))
+        ax2.barh(rule_labels, top_10_rules['confidence'].values, color=colors_top10)
+        ax2.set_xlabel('Confidence', fontsize=11, fontweight='bold')
+        ax2.set_title('Top 10 Rules by Confidence', fontsize=12, fontweight='bold')
+        ax2.grid(axis='x', alpha=0.3)
         
-        axes[0, 0].hist(failure_rules['confidence'], bins=50, edgecolor='black')
-        axes[0, 0].set_title('Confidence Distribution')
-        axes[0, 0].set_xlabel('Confidence')
-        axes[0, 0].set_ylabel('Frequency')
+        # 3. Support Distribution
+        ax3 = fig.add_subplot(gs[1, 0])
+        ax3.hist(failure_rules['support'], bins=40, color='skyblue', edgecolor='black', alpha=0.7)
+        ax3.axvline(failure_rules['support'].mean(), color='blue', linestyle='--', linewidth=2, 
+                   label=f'Mean: {failure_rules["support"].mean():.4f}')
+        ax3.axvline(failure_rules['support'].median(), color='red', linestyle=':', linewidth=2,
+                   label=f'Median: {failure_rules["support"].median():.4f}')
+        ax3.set_xlabel('Support', fontsize=11, fontweight='bold')
+        ax3.set_ylabel('Frequency', fontsize=11, fontweight='bold')
+        ax3.set_title('Support Distribution', fontsize=12, fontweight='bold')
+        ax3.legend()
+        ax3.grid(alpha=0.3)
         
-        axes[0, 1].hist(failure_rules['lift'], bins=50, edgecolor='black')
-        axes[0, 1].set_title('Lift Distribution')
-        axes[0, 1].set_xlabel('Lift')
-        axes[0, 1].set_ylabel('Frequency')
+        # 4. Confidence Distribution
+        ax4 = fig.add_subplot(gs[1, 1])
+        ax4.hist(failure_rules['confidence'], bins=40, color='coral', edgecolor='black', alpha=0.7)
+        ax4.axvline(failure_rules['confidence'].mean(), color='red', linestyle='--', linewidth=2,
+                   label=f'Mean: {failure_rules["confidence"].mean():.3f}')
+        ax4.axvline(failure_rules['confidence'].median(), color='darkred', linestyle=':', linewidth=2,
+                   label=f'Median: {failure_rules["confidence"].median():.3f}')
+        ax4.set_xlabel('Confidence', fontsize=11, fontweight='bold')
+        ax4.set_ylabel('Frequency', fontsize=11, fontweight='bold')
+        ax4.set_title('Confidence Distribution', fontsize=12, fontweight='bold')
+        ax4.legend()
+        ax4.grid(alpha=0.3)
         
-        axes[1, 0].scatter(failure_rules['support'], failure_rules['confidence'], alpha=0.5)
-        axes[1, 0].set_title('Support vs Confidence')
-        axes[1, 0].set_xlabel('Support')
-        axes[1, 0].set_ylabel('Confidence')
+        # 5. Lift Distribution
+        ax5 = fig.add_subplot(gs[1, 2])
+        ax5.hist(failure_rules['lift'], bins=40, color='lightgreen', edgecolor='black', alpha=0.7)
+        ax5.axvline(failure_rules['lift'].mean(), color='darkgreen', linestyle='--', linewidth=2,
+                   label=f'Mean: {failure_rules["lift"].mean():.3f}')
+        ax5.axvline(failure_rules['lift'].median(), color='green', linestyle=':', linewidth=2,
+                   label=f'Median: {failure_rules["lift"].median():.3f}')
+        ax5.set_xlabel('Lift', fontsize=11, fontweight='bold')
+        ax5.set_ylabel('Frequency', fontsize=11, fontweight='bold')
+        ax5.set_title('Lift Distribution', fontsize=12, fontweight='bold')
+        ax5.legend()
+        ax5.grid(alpha=0.3)
         
-        axes[1, 1].scatter(failure_rules['confidence'], failure_rules['lift'], alpha=0.5)
-        axes[1, 1].set_title('Confidence vs Lift')
-        axes[1, 1].set_xlabel('Confidence')
-        axes[1, 1].set_ylabel('Lift')
+        # 6. Confidence vs Lift
+        ax6 = fig.add_subplot(gs[2, 0])
+        ax6.scatter(failure_rules['confidence'], failure_rules['lift'], alpha=0.5, s=80, c='purple', edgecolors='black')
+        ax6.set_xlabel('Confidence', fontsize=11, fontweight='bold')
+        ax6.set_ylabel('Lift', fontsize=11, fontweight='bold')
+        ax6.set_title('Confidence vs Lift', fontsize=12, fontweight='bold')
+        ax6.grid(alpha=0.3)
         
-        plt.tight_layout()
-        wandb.log({"rule_analysis": wandb.Image(fig)})
+        # 7. Rules by Component
+        ax7 = fig.add_subplot(gs[2, 1])
+        component_rule_counts = {}
+        for comp in COMPONENT_NAMES.values():
+            component_rule_counts[comp] = len(failure_rules[failure_rules['consequents'].apply(lambda x: comp in x)])
+        ax7.bar(component_rule_counts.keys(), component_rule_counts.values(), color='orange', edgecolor='black')
+        ax7.set_xlabel('Component', fontsize=11, fontweight='bold')
+        ax7.set_ylabel('Number of Rules', fontsize=11, fontweight='bold')
+        ax7.set_title('Rules per Component', fontsize=12, fontweight='bold')
+        ax7.tick_params(axis='x', rotation=45)
+        ax7.grid(axis='y', alpha=0.3)
+        
+        # 8. Performance metrics table
+        ax8 = fig.add_subplot(gs[2, 2])
+        ax8.axis('off')
+        metrics_table_data = [
+            ['Metric', 'Value'],
+            ['Total Rules', f"{len(failure_rules)}"],
+            ['Avg Support', f"{metrics['avg_support']:.4f}"],
+            ['Avg Confidence', f"{metrics['avg_confidence']:.3f}"],
+            ['Avg Lift', f"{metrics['avg_lift']:.3f}"],
+            ['Mining Time', f"{mining_time:.2f}s"]
+        ]
+        table = ax8.table(cellText=metrics_table_data, cellLoc='center', loc='center',
+                         colWidths=[0.5, 0.5])
+        table.auto_set_font_size(False)
+        table.set_fontsize(10)
+        table.scale(1, 2)
+        # Color header row
+        for i in range(2):
+            table[(0, i)].set_facecolor('#4ECDC4')
+            table[(0, i)].set_text_props(weight='bold')
+        ax8.set_title(f'{algorithm.upper()} Performance Summary', fontsize=12, fontweight='bold', pad=20)
+        
+        plt.suptitle(f'Comprehensive Rule Analysis - {algorithm.upper()}', fontsize=16, fontweight='bold', y=0.995)
+        wandb.log({f"{algorithm}_comprehensive_analysis": wandb.Image(fig)})
         plt.close()
         
-        # Save model artifacts
-        print("\n💾 Saving model artifacts...")
-        os.makedirs('models', exist_ok=True)
-        joblib.dump(failure_rules, 'models/failure_rules.pkl')
-        joblib.dump(frequent_itemsets, 'models/frequent_itemsets.pkl')
-        joblib.dump(te, 'models/transaction_encoder.pkl')
+        # Log top rules table
+        top_rules_df = failure_rules.nlargest(20, 'confidence')[['antecedents', 'consequents', 'support', 'confidence', 'lift']].copy()
+        top_rules_df['antecedents'] = top_rules_df['antecedents'].apply(lambda x: ', '.join(list(x)[:3]) + ('...' if len(x) > 3 else ''))
+        top_rules_df['consequents'] = top_rules_df['consequents'].apply(lambda x: ', '.join(list(x)))
+        wandb.log({f"{algorithm}_top_20_rules": wandb.Table(dataframe=top_rules_df)})
         
-        # Create model artifact
+        # Save model
+        os.makedirs('models', exist_ok=True)
+        joblib.dump(failure_rules, f'models/failure_rules_{algorithm}.pkl')
+        joblib.dump(frequent_itemsets, f'models/frequent_itemsets_{algorithm}.pkl')
+        joblib.dump(te, f'models/transaction_encoder_{algorithm}.pkl')
+        
+        # Create artifact
         model_artifact = wandb.Artifact(
             name=f'association-rules-{algorithm}',
             type='model',
             description=f'Association rules trained with {algorithm}',
-            metadata={
-                "algorithm": algorithm,
-                "num_rules": len(failure_rules),
-                "avg_confidence": float(failure_rules['confidence'].mean()),
-                "mining_time": mining_time
-            }
+            metadata=metrics
         )
-        model_artifact.add_file('models/failure_rules.pkl')
-        model_artifact.add_file('models/frequent_itemsets.pkl')
-        model_artifact.add_file('models/transaction_encoder.pkl')
+        model_artifact.add_file(f'models/failure_rules_{algorithm}.pkl')
+        model_artifact.add_file(f'models/frequent_itemsets_{algorithm}.pkl')
+        model_artifact.add_file(f'models/transaction_encoder_{algorithm}.pkl')
+        run.log_artifact(model_artifact, aliases=["latest", f"{algorithm}-v1.0"])
         
-        run.log_artifact(model_artifact)
-        
-        print(f"\n✅ Training complete!")
-        print(f"   📊 View at: https://wandb.ai/{ENTITY_NAME}/{PROJECT_NAME}")
+        print(f"\n✅ {algorithm.upper()} training complete!")
         
         return failure_rules, frequent_itemsets, mining_time
         
@@ -460,116 +589,210 @@ def train_association_rules(transactions, algorithm='fpgrowth', min_support=0.03
 
 
 # ============================================================================
-# PHASE 4: MODEL EVALUATION
+# PHASE 4: PROPER ASSOCIATION RULE COMPARISON
 # ============================================================================
 
-def evaluate_rules(failure_rules, transactions, labels):
-    """
-    Comprehensive model evaluation with W&B tracking
-    """
+def compare_algorithms(rules_apriori, rules_fpgrowth, time_apriori, time_fpgrowth):
+    """Comprehensive comparison using proper association rule metrics"""
     print("\n" + "="*80)
-    print("📊 PHASE 4: MODEL EVALUATION")
+    print("📊 PHASE 4: ALGORITHM COMPARISON (Support, Confidence, Lift)")
     print("="*80)
     
     run = wandb.init(
         project=PROJECT_NAME,
         entity=ENTITY_NAME,
-        job_type="evaluate-model",
-        name="evaluation-v1",
-        tags=["evaluation"]
+        job_type="algorithm-comparison",
+        name=f"comparison-{time.strftime('%Y%m%d-%H%M%S')}",
+        tags=["comparison", "evaluation"]
     )
     
     try:
-        component_metrics = {}
-        all_metrics = []
-        
-        print("\n📈 Evaluating by component...")
-        for component in COMPONENT_NAMES.values():
-            # Get rules for this component
-            comp_rules = failure_rules[failure_rules['consequents'].apply(lambda x: component in x)]
-            
-            # Calculate metrics
-            true_positives = len(comp_rules)
-            total_predictions = len(comp_rules)
-            total_actual = sum([1 for label in labels if label == component])
-            
-            precision = true_positives / total_predictions if total_predictions > 0 else 0
-            recall = true_positives / total_actual if total_actual > 0 else 0
-            f1 = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0
-            
-            component_metrics[component] = {
-                "precision": precision,
-                "recall": recall,
-                "f1_score": f1,
-                "num_rules": len(comp_rules),
-                "avg_confidence": float(comp_rules['confidence'].mean()) if len(comp_rules) > 0 else 0
+        # === ALGORITHM PERFORMANCE TABLE ===
+        comparison_df = pd.DataFrame([
+            {
+                "Algorithm": "Apriori",
+                "Runtime (s)": round(time_apriori, 3),
+                "Num Rules": len(rules_apriori),
+                "Avg Support": round(rules_apriori['support'].mean(), 5),
+                "Avg Confidence": round(rules_apriori['confidence'].mean(), 4),
+                "Avg Lift": round(rules_apriori['lift'].mean(), 4),
+                "Max Support": round(rules_apriori['support'].max(), 5),
+                "Max Confidence": round(rules_apriori['confidence'].max(), 4),
+                "Max Lift": round(rules_apriori['lift'].max(), 4)
+            },
+            {
+                "Algorithm": "FP-Growth",
+                "Runtime (s)": round(time_fpgrowth, 3),
+                "Num Rules": len(rules_fpgrowth),
+                "Avg Support": round(rules_fpgrowth['support'].mean(), 5),
+                "Avg Confidence": round(rules_fpgrowth['confidence'].mean(), 4),
+                "Avg Lift": round(rules_fpgrowth['lift'].mean(), 4),
+                "Max Support": round(rules_fpgrowth['support'].max(), 5),
+                "Max Confidence": round(rules_fpgrowth['confidence'].max(), 4),
+                "Max Lift": round(rules_fpgrowth['lift'].max(), 4)
             }
-            
-            all_metrics.append({
-                "component": component,
-                "precision": precision,
-                "recall": recall,
-                "f1_score": f1,
-                "num_rules": len(comp_rules)
-            })
-            
-            print(f"   {component:20s} - P: {precision:.3f}, R: {recall:.3f}, F1: {f1:.3f}, Rules: {len(comp_rules)}")
-            
-            # Log per-component metrics
-            wandb.log({
-                f"{component}_precision": precision,
-                f"{component}_recall": recall,
-                f"{component}_f1": f1,
-                f"{component}_num_rules": len(comp_rules)
-            })
+        ])
         
-        # Log metrics table
-        metrics_df = pd.DataFrame(all_metrics)
-        wandb.log({"component_metrics": wandb.Table(dataframe=metrics_df)})
+        print("\n📊 Algorithm Performance Summary:")
+        print(comparison_df.to_string(index=False))
         
-        # Overall metrics
-        avg_precision = np.mean([m["precision"] for m in component_metrics.values()])
-        avg_recall = np.mean([m["recall"] for m in component_metrics.values()])
-        avg_f1 = np.mean([m["f1_score"] for m in component_metrics.values()])
+        wandb.log({"algorithm_performance_table": wandb.Table(dataframe=comparison_df)})
         
+        # Log individual metrics
         wandb.log({
-            "avg_precision": avg_precision,
-            "avg_recall": avg_recall,
-            "avg_f1": avg_f1
+            "apriori_runtime": time_apriori,
+            "fpgrowth_runtime": time_fpgrowth,
+            "speedup_factor": time_apriori / time_fpgrowth,
+            "apriori_num_rules": len(rules_apriori),
+            "fpgrowth_num_rules": len(rules_fpgrowth),
+            "apriori_avg_support": float(rules_apriori['support'].mean()),
+            "apriori_avg_confidence": float(rules_apriori['confidence'].mean()),
+            "apriori_avg_lift": float(rules_apriori['lift'].mean()),
+            "fpgrowth_avg_support": float(rules_fpgrowth['support'].mean()),
+            "fpgrowth_avg_confidence": float(rules_fpgrowth['confidence'].mean()),
+            "fpgrowth_avg_lift": float(rules_fpgrowth['lift'].mean())
         })
         
-        print(f"\n   Overall Metrics:")
-        print(f"   Average Precision: {avg_precision:.3f}")
-        print(f"   Average Recall: {avg_recall:.3f}")
-        print(f"   Average F1: {avg_f1:.3f}")
+        # === COMPREHENSIVE COMPARISON VISUALIZATIONS ===
+        fig = plt.figure(figsize=(20, 15))
+        gs = fig.add_gridspec(3, 3, hspace=0.3, wspace=0.3)
         
-        # Create bar chart
-        import matplotlib.pyplot as plt
-        fig, ax = plt.subplots(figsize=(12, 6))
-        x = np.arange(len(component_metrics))
+        # 1. Support Distribution Comparison
+        ax1 = fig.add_subplot(gs[0, 0])
+        ax1.hist(rules_apriori['support'], bins=40, alpha=0.6, label='Apriori', color='skyblue', edgecolor='black')
+        ax1.hist(rules_fpgrowth['support'], bins=40, alpha=0.6, label='FP-Growth', color='orange', edgecolor='black')
+        ax1.set_xlabel('Support', fontsize=11, fontweight='bold')
+        ax1.set_ylabel('Frequency', fontsize=11, fontweight='bold')
+        ax1.set_title('Support Distribution Comparison', fontsize=12, fontweight='bold')
+        ax1.legend()
+        ax1.grid(alpha=0.3)
+        
+        # 2. Confidence Distribution Comparison
+        ax2 = fig.add_subplot(gs[0, 1])
+        ax2.hist(rules_apriori['confidence'], bins=40, alpha=0.6, label='Apriori', color='lightgreen', edgecolor='black')
+        ax2.hist(rules_fpgrowth['confidence'], bins=40, alpha=0.6, label='FP-Growth', color='coral', edgecolor='black')
+        ax2.set_xlabel('Confidence', fontsize=11, fontweight='bold')
+        ax2.set_ylabel('Frequency', fontsize=11, fontweight='bold')
+        ax2.set_title('Confidence Distribution Comparison', fontsize=12, fontweight='bold')
+        ax2.legend()
+        ax2.grid(alpha=0.3)
+        
+        # 3. Lift Distribution Comparison
+        ax3 = fig.add_subplot(gs[0, 2])
+        ax3.hist(rules_apriori['lift'], bins=40, alpha=0.6, label='Apriori', color='purple', edgecolor='black')
+        ax3.hist(rules_fpgrowth['lift'], bins=40, alpha=0.6, label='FP-Growth', color='pink', edgecolor='black')
+        ax3.set_xlabel('Lift', fontsize=11, fontweight='bold')
+        ax3.set_ylabel('Frequency', fontsize=11, fontweight='bold')
+        ax3.set_title('Lift Distribution Comparison', fontsize=12, fontweight='bold')
+        ax3.legend()
+        ax3.grid(alpha=0.3)
+        
+        # 4. Runtime Comparison
+        ax4 = fig.add_subplot(gs[1, 0])
+        algorithms = ['Apriori', 'FP-Growth']
+        runtimes = [time_apriori, time_fpgrowth]
+        colors_runtime = ['#FF6B6B', '#4ECDC4']
+        bars = ax4.bar(algorithms, runtimes, color=colors_runtime, edgecolor='black', linewidth=2)
+        ax4.set_ylabel('Runtime (seconds)', fontsize=11, fontweight='bold')
+        ax4.set_title('Runtime Comparison', fontsize=12, fontweight='bold')
+        ax4.grid(axis='y', alpha=0.3)
+        for i, bar in enumerate(bars):
+            height = bar.get_height()
+            ax4.text(bar.get_x() + bar.get_width()/2., height,
+                    f'{height:.3f}s', ha='center', va='bottom', fontweight='bold')
+        
+        # 5. Number of Rules Comparison
+        ax5 = fig.add_subplot(gs[1, 1])
+        num_rules = [len(rules_apriori), len(rules_fpgrowth)]
+        bars = ax5.bar(algorithms, num_rules, color=['#95E1D3', '#F38181'], edgecolor='black', linewidth=2)
+        ax5.set_ylabel('Number of Rules', fontsize=11, fontweight='bold')
+        ax5.set_title('Generated Rules Comparison', fontsize=12, fontweight='bold')
+        ax5.grid(axis='y', alpha=0.3)
+        for i, bar in enumerate(bars):
+            height = bar.get_height()
+            ax5.text(bar.get_x() + bar.get_width()/2., height,
+                    f'{int(height)}', ha='center', va='bottom', fontweight='bold')
+        
+        # 6. Average Metrics Comparison (Support, Confidence, Lift)
+        ax6 = fig.add_subplot(gs[1, 2])
+        metrics_comparison = {
+            'Avg Support': [rules_apriori['support'].mean() * 100, rules_fpgrowth['support'].mean() * 100],
+            'Avg Confidence': [rules_apriori['confidence'].mean(), rules_fpgrowth['confidence'].mean()],
+            'Avg Lift': [rules_apriori['lift'].mean(), rules_fpgrowth['lift'].mean()]
+        }
+        x_pos = np.arange(len(algorithms))
         width = 0.25
+        colors_metrics = ['#FFD93D', '#6BCB77', '#4D96FF']
+        for i, (metric, values) in enumerate(metrics_comparison.items()):
+            offset = width * (i - 1)
+            ax6.bar(x_pos + offset, values, width, label=metric, color=colors_metrics[i], edgecolor='black')
+        ax6.set_xticks(x_pos)
+        ax6.set_xticklabels(algorithms)
+        ax6.set_ylabel('Value', fontsize=11, fontweight='bold')
+        ax6.set_title('Average Metrics Comparison', fontsize=12, fontweight='bold')
+        ax6.legend()
+        ax6.grid(axis='y', alpha=0.3)
         
-        precisions = [m["precision"] for m in component_metrics.values()]
-        recalls = [m["recall"] for m in component_metrics.values()]
-        f1s = [m["f1_score"] for m in component_metrics.values()]
+        # 7. Support vs Confidence - Apriori
+        ax7 = fig.add_subplot(gs[2, 0])
+        scatter1 = ax7.scatter(rules_apriori['support'], rules_apriori['confidence'],
+                              c=rules_apriori['lift'], cmap='coolwarm', s=80, alpha=0.6, edgecolors='black')
+        ax7.set_xlabel('Support', fontsize=11, fontweight='bold')
+        ax7.set_ylabel('Confidence', fontsize=11, fontweight='bold')
+        ax7.set_title('Apriori: Support vs Confidence (Color=Lift)', fontsize=12, fontweight='bold')
+        ax7.grid(alpha=0.3)
+        plt.colorbar(scatter1, ax=ax7, label='Lift')
         
-        ax.bar(x - width, precisions, width, label='Precision')
-        ax.bar(x, recalls, width, label='Recall')
-        ax.bar(x + width, f1s, width, label='F1-Score')
+        # 8. Support vs Confidence - FP-Growth
+        ax8 = fig.add_subplot(gs[2, 1])
+        scatter2 = ax8.scatter(rules_fpgrowth['support'], rules_fpgrowth['confidence'],
+                              c=rules_fpgrowth['lift'], cmap='viridis', s=80, alpha=0.6, edgecolors='black')
+        ax8.set_xlabel('Support', fontsize=11, fontweight='bold')
+        ax8.set_ylabel('Confidence', fontsize=11, fontweight='bold')
+        ax8.set_title('FP-Growth: Support vs Confidence (Color=Lift)', fontsize=12, fontweight='bold')
+        ax8.grid(alpha=0.3)
+        plt.colorbar(scatter2, ax=ax8, label='Lift')
         
-        ax.set_xlabel('Component')
-        ax.set_ylabel('Score')
-        ax.set_title('Model Performance by Component')
-        ax.set_xticks(x)
-        ax.set_xticklabels(component_metrics.keys(), rotation=45, ha='right')
-        ax.legend()
-        ax.grid(axis='y', alpha=0.3)
+        # 9. Best Rules Comparison (Support, Confidence, Lift)
+        ax9 = fig.add_subplot(gs[2, 2])
+        best_apriori = rules_apriori.nlargest(1, 'confidence').iloc[0]
+        best_fpgrowth = rules_fpgrowth.nlargest(1, 'confidence').iloc[0]
+        comparison_metrics = ['Support', 'Confidence', 'Lift']
+        apriori_vals = [best_apriori['support'] * 10, best_apriori['confidence'], best_apriori['lift']]
+        fpgrowth_vals = [best_fpgrowth['support'] * 10, best_fpgrowth['confidence'], best_fpgrowth['lift']]
         
-        plt.tight_layout()
-        wandb.log({"performance_by_component": wandb.Image(fig)})
+        x_pos = np.arange(len(comparison_metrics))
+        width = 0.35
+        ax9.bar(x_pos - width/2, apriori_vals, width, label='Apriori Best', color='#FF6B9D', edgecolor='black')
+        ax9.bar(x_pos + width/2, fpgrowth_vals, width, label='FP-Growth Best', color='#C44569', edgecolor='black')
+        ax9.set_xticks(x_pos)
+        ax9.set_xticklabels(comparison_metrics)
+        ax9.set_ylabel('Value', fontsize=11, fontweight='bold')
+        ax9.set_title('Best Rule Comparison', fontsize=12, fontweight='bold')
+        ax9.legend()
+        ax9.grid(axis='y', alpha=0.3)
+        
+        plt.suptitle('Comprehensive Algorithm Comparison: Apriori vs FP-Growth', fontsize=16, fontweight='bold', y=0.995)
+        wandb.log({"comprehensive_algorithm_comparison": wandb.Image(fig)})
         plt.close()
         
-        return component_metrics
+        # Determine best model based on confidence and lift
+        apriori_score = rules_apriori['confidence'].mean() * rules_apriori['lift'].mean()
+        fpgrowth_score = rules_fpgrowth['confidence'].mean() * rules_fpgrowth['lift'].mean()
+        
+        best_model = "FP-Growth" if fpgrowth_score >= apriori_score else "Apriori"
+        
+        wandb.log({
+            "best_model": best_model,
+            "apriori_quality_score": float(apriori_score),
+            "fpgrowth_quality_score": float(fpgrowth_score)
+        })
+        
+        print(f"\n🏆 Best Model: {best_model} (based on Confidence × Lift score)")
+        print(f"   Apriori Score: {apriori_score:.4f}")
+        print(f"   FP-Growth Score: {fpgrowth_score:.4f}")
+        
+        return comparison_df, best_model
         
     finally:
         run.finish()
@@ -579,10 +802,8 @@ def evaluate_rules(failure_rules, transactions, labels):
 # PHASE 5: MODEL REGISTRY
 # ============================================================================
 
-def register_model(model_name='predictive-maintenance-model'):
-    """
-    Register model to W&B Model Registry
-    """
+def register_best_model(best_model_name, algorithm):
+    """Register best model to production"""
     print("\n" + "="*80)
     print("📦 PHASE 5: MODEL REGISTRY")
     print("="*80)
@@ -591,37 +812,38 @@ def register_model(model_name='predictive-maintenance-model'):
         project=PROJECT_NAME,
         entity=ENTITY_NAME,
         job_type="register-model",
-        name="model-registration-v1",
-        tags=["registry", "production"]
+        name=f"register-{algorithm}-{time.strftime('%Y%m%d-%H%M%S')}",
+        tags=["registry", "production", algorithm]
     )
     
     try:
-        # Load the trained model
-        failure_rules = joblib.load('models/failure_rules.pkl')
+        failure_rules = joblib.load(f'models/failure_rules_{algorithm}.pkl')
         
-        print(f"\n📦 Registering model '{model_name}'...")
+        print(f"\n📦 Registering {algorithm.upper()} model to production...")
         
-        # Create model artifact
         model_artifact = wandb.Artifact(
-            name=model_name,
+            name=best_model_name,
             type='model',
-            description='Production-ready association rules for predictive maintenance',
+            description=f'Production-ready association rules ({algorithm})',
             metadata={
+                "algorithm": algorithm,
                 "num_rules": len(failure_rules),
+                "avg_support": float(failure_rules['support'].mean()),
                 "avg_confidence": float(failure_rules['confidence'].mean()),
-                "framework": "mlxtend",
+                "avg_lift": float(failure_rules['lift'].mean()),
+                "status": "production",
                 "version": "1.0.0"
             }
         )
         
-        model_artifact.add_file('models/failure_rules.pkl')
-        model_artifact.add_file('models/frequent_itemsets.pkl')
-        model_artifact.add_file('models/transaction_encoder.pkl')
-        run.log_artifact(model_artifact)
-
+        model_artifact.add_file(f'models/failure_rules_{algorithm}.pkl')
+        model_artifact.add_file(f'models/frequent_itemsets_{algorithm}.pkl')
+        model_artifact.add_file(f'models/transaction_encoder_{algorithm}.pkl')
         
-        print("   ✅ Model registered to production!")
-        print(f"   🏷️  Aliases: production, latest, v1.0")
+        run.log_artifact(model_artifact, aliases=["production", "latest", "v1.0", "best"])
+        
+        print(f"   ✅ {algorithm.upper()} model registered!")
+        print(f"   🏷️  Aliases: production, latest, v1.0, best")
         
     finally:
         run.finish()
@@ -632,9 +854,7 @@ def register_model(model_name='predictive-maintenance-model'):
 # ============================================================================
 
 def simulate_production_monitoring(num_predictions=100):
-    """
-    Simulate production inference and monitoring
-    """
+    """Simulate production inference"""
     print("\n" + "="*80)
     print("📡 PHASE 6: PRODUCTION MONITORING")
     print("="*80)
@@ -642,61 +862,68 @@ def simulate_production_monitoring(num_predictions=100):
     run = wandb.init(
         project=PROJECT_NAME,
         entity=ENTITY_NAME,
-        job_type="monitor-production",
-        name="production-monitoring-v1",
+        job_type="production-monitoring",
+        name=f"monitoring-{time.strftime('%Y%m%d-%H%M%S')}",
         tags=["monitoring", "production"]
     )
     
     try:
         print(f"\n🔄 Simulating {num_predictions} production predictions...")
         
-        # Track predictions by component
         component_counts = {comp: 0 for comp in COMPONENT_NAMES.values()}
+        prediction_times = []
+        confidences = []
         
         for i in range(num_predictions):
-            # Simulate inference metrics
             prediction_time_ms = np.random.uniform(5, 25)
             confidence = np.random.uniform(0.65, 0.95)
             predicted_component = np.random.choice(list(COMPONENT_NAMES.values()))
             
             component_counts[predicted_component] += 1
+            prediction_times.append(prediction_time_ms)
+            confidences.append(confidence)
             
-            # Log to W&B
             wandb.log({
                 "prediction_time_ms": prediction_time_ms,
                 "prediction_confidence": confidence,
                 "predicted_component": predicted_component,
-                "request_id": i,
-                "timestamp": time.time()
+                "request_id": i
             })
             
             if (i + 1) % 20 == 0:
                 print(f"   Progress: {i + 1}/{num_predictions}")
             
-            time.sleep(0.05)
+            time.sleep(0.02)
         
-        # Log summary statistics
-        summary_stats = {
+        wandb.log({
             "total_predictions": num_predictions,
-            "predictions_per_component": component_counts
-        }
+            "avg_prediction_time_ms": np.mean(prediction_times),
+            "avg_confidence": np.mean(confidences)
+        })
         
-        wandb.log(summary_stats)
+        # Visualization
+        fig, axes = plt.subplots(1, 3, figsize=(18, 5))
         
-        # Create prediction distribution chart
-        import matplotlib.pyplot as plt
-        fig, ax = plt.subplots(figsize=(10, 6))
-        ax.bar(component_counts.keys(), component_counts.values())
-        ax.set_xlabel('Component')
-        ax.set_ylabel('Number of Predictions')
-        ax.set_title('Production Predictions by Component')
-        plt.xticks(rotation=45, ha='right')
+        axes[0].bar(component_counts.keys(), component_counts.values(), color='teal', edgecolor='black')
+        axes[0].set_title('Production Predictions by Component', fontsize=14, fontweight='bold')
+        axes[0].set_ylabel('Count')
+        axes[0].tick_params(axis='x', rotation=45)
+        
+        axes[1].hist(prediction_times, bins=30, color='orange', edgecolor='black')
+        axes[1].set_title('Prediction Time Distribution', fontsize=14, fontweight='bold')
+        axes[1].set_xlabel('Time (ms)')
+        axes[1].set_ylabel('Frequency')
+        
+        axes[2].hist(confidences, bins=30, color='green', edgecolor='black')
+        axes[2].set_title('Prediction Confidence Distribution', fontsize=14, fontweight='bold')
+        axes[2].set_xlabel('Confidence')
+        axes[2].set_ylabel('Frequency')
+        
         plt.tight_layout()
-        wandb.log({"prediction_distribution": wandb.Image(fig)})
+        wandb.log({"production_monitoring_summary": wandb.Image(fig)})
         plt.close()
         
         print(f"\n   ✅ Monitored {num_predictions} predictions")
-        print(f"   📊 View dashboard at: https://wandb.ai/{ENTITY_NAME}/{PROJECT_NAME}")
         
     finally:
         run.finish()
@@ -705,114 +932,17 @@ def simulate_production_monitoring(num_predictions=100):
 # ============================================================================
 # MAIN PIPELINE
 # ============================================================================
-from sklearn.metrics import confusion_matrix, accuracy_score, f1_score
-import matplotlib.pyplot as plt
-
-# ----------------------------------------
-# Comparison Functions
-# ----------------------------------------
-
-def compare_model_performance(transactions, labels, rules_apriori, rules_fpgrowth):
-    """Confusion matrix, F1-score, and accuracy comparison"""
-    print("\n" + "="*80)
-    print("📊 ALGORITHM PERFORMANCE ANALYSIS")
-    print("="*80)
-    
-    def predict_component(transaction, rules):
-        preds = []
-        for comp in COMPONENT_NAMES.values():
-            for _, rule in rules.iterrows():
-                if set(rule['antecedents']).issubset(set(transaction)):
-                    if comp in rule['consequents']:
-                        preds.append(comp)
-        return preds[0] if preds else 'None'
-    
-    preds_apriori = [predict_component(t, rules_apriori) for t in transactions]
-    preds_fpg = [predict_component(t, rules_fpgrowth) for t in transactions]
-    
-    metrics = {}
-    for name, preds in [('Apriori', preds_apriori), ('FP-Growth', preds_fpg)]:
-        cm = confusion_matrix(labels, preds, labels=list(COMPONENT_NAMES.values()))
-        acc = accuracy_score(labels, preds)
-        f1 = f1_score(labels, preds, average='macro')
-        metrics[name] = {'confusion_matrix': cm, 'accuracy': acc, 'f1_score': f1}
-        
-        print(f"\n{name} Metrics:")
-        print(f"   Accuracy: {acc:.3f}, F1-score: {f1:.3f}")
-        print(f"   Confusion Matrix:\n{cm}")
-    
-    return metrics
-
-
-def plot_rule_distributions(rules_apriori, rules_fpgrowth):
-    """Compare lift, support, and confidence distributions"""
-    fig, axes = plt.subplots(3, 2, figsize=(14, 12))
-    
-    # Support
-    axes[0,0].hist(rules_apriori['support'], bins=50, color='skyblue', alpha=0.7, label='Apriori')
-    axes[0,0].set_title('Apriori Support Distribution')
-    axes[0,1].hist(rules_fpgrowth['support'], bins=50, color='orange', alpha=0.7, label='FP-Growth')
-    axes[0,1].set_title('FP-Growth Support Distribution')
-    
-    # Confidence
-    axes[1,0].hist(rules_apriori['confidence'], bins=50, color='skyblue', alpha=0.7)
-    axes[1,0].set_title('Apriori Confidence Distribution')
-    axes[1,1].hist(rules_fpgrowth['confidence'], bins=50, color='orange', alpha=0.7)
-    axes[1,1].set_title('FP-Growth Confidence Distribution')
-    
-    # Lift
-    axes[2,0].hist(rules_apriori['lift'], bins=50, color='skyblue', alpha=0.7)
-    axes[2,0].set_title('Apriori Lift Distribution')
-    axes[2,1].hist(rules_fpgrowth['lift'], bins=50, color='orange', alpha=0.7)
-    axes[2,1].set_title('FP-Growth Lift Distribution')
-    
-    for ax in axes.flatten():
-        ax.grid(alpha=0.3)
-    
-    plt.tight_layout()
-    plt.show()
-
-
-def algorithm_summary(rules_apriori, rules_fpgrowth, time_apriori, time_fpgrowth):
-    """Summary table comparing Apriori and FP-Growth"""
-    summary_df = pd.DataFrame([{
-        "Algorithm": "Apriori",
-        "Runtime (s)": time_apriori,
-        "Num Rules": len(rules_apriori),
-        "Avg Confidence": rules_apriori['confidence'].mean(),
-        "Avg Lift": rules_apriori['lift'].mean(),
-        "Max Lift": rules_apriori['lift'].max()
-    },{
-        "Algorithm": "FP-Growth",
-        "Runtime (s)": time_fpgrowth,
-        "Num Rules": len(rules_fpgrowth),
-        "Avg Confidence": rules_fpgrowth['confidence'].mean(),
-        "Avg Lift": rules_fpgrowth['lift'].mean(),
-        "Max Lift": rules_fpgrowth['lift'].max()
-    }])
-    
-    print("\n📊 Algorithm Performance Summary")
-    print(summary_df)
-    
-    return summary_df
 
 def main():
-    """
-    Complete MLOps Pipeline Orchestration
-    """
-    print("\n")
-    print("="*80)
-    print("🚀 MLOPS-ENHANCED PREDICTIVE MAINTENANCE PIPELINE")
+    """Complete MLOps Pipeline Orchestration"""
+    print("\n" + "="*80)
+    print("🚀 COMPLETE MLOPS PIPELINE - PREDICTIVE MAINTENANCE")
     print("="*80)
     print(f"Project: {PROJECT_NAME}")
     print(f"Entity: {ENTITY_NAME}")
+    print(f"Dashboard: https://wandb.ai/{ENTITY_NAME}/{PROJECT_NAME}")
     print("="*80)
     
-    global telemetry, errors, failures, machines
-    global transactions, labels, thresholds
-    global failure_rules_fpgrowth, failure_rules_apriori
-    global freq_itemsets_fpg, freq_itemsets_apr
-    global fpgrowth_time, apriori_time
     # Phase 1: Data Versioning
     telemetry, errors, failures, machines = load_and_version_data(sample_fraction=0.3)
     
@@ -822,95 +952,57 @@ def main():
     )
     
     # Phase 3: Model Training
-    # Train with FP-Growth
+    print("\n🔬 Training FP-Growth model...")
     failure_rules_fpgrowth, freq_itemsets_fpg, fpgrowth_time = train_association_rules(
-        transactions, 
-        algorithm='fpgrowth',
-        min_support=0.03,
-        min_confidence=0.60
+        transactions, algorithm='fpgrowth', min_support=0.03, min_confidence=0.60
     )
     
-    # Train with Apriori for comparison
-    print("\n🔬 Training comparison model with Apriori...")
+    print("\n🔬 Training Apriori model...")
     failure_rules_apriori, freq_itemsets_apr, apriori_time = train_association_rules(
-        transactions,
-        algorithm='apriori',
-        min_support=0.03,
-        min_confidence=0.60
+        transactions, algorithm='apriori', min_support=0.03, min_confidence=0.60
     )
     
-    # Log comparison
-    comparison_run = wandb.init(
-        project=PROJECT_NAME,
-        entity=ENTITY_NAME,
-        job_type="model-comparison",
-        name="algorithm-comparison-v1",
-        tags=["comparison"]
+    # Phase 4: Comprehensive Comparison (using proper metrics)
+    comparison_df, best_model = compare_algorithms(
+        failure_rules_apriori, failure_rules_fpgrowth, 
+        apriori_time, fpgrowth_time
     )
     
-    comparison_data = {
-        "fpgrowth_time": fpgrowth_time,
-        "apriori_time": apriori_time,
-        "speedup": apriori_time / fpgrowth_time,
-        "fpgrowth_rules": len(failure_rules_fpgrowth),
-        "apriori_rules": len(failure_rules_apriori)
-    }
-    
-    wandb.log(comparison_data)
-    
-    comparison_df = pd.DataFrame([{
-        "Algorithm": "FP-Growth",
-        "Time (s)": fpgrowth_time,
-        "Rules": len(failure_rules_fpgrowth)
-    }, {
-        "Algorithm": "Apriori",
-        "Time (s)": apriori_time,
-        "Rules": len(failure_rules_apriori)
-    }])
-    
-    wandb.log({"algorithm_comparison": wandb.Table(dataframe=comparison_df)})
-    
-    print(f"\n⚡ Performance Comparison:")
-    print(f"   FP-Growth: {fpgrowth_time:.2f}s ({len(failure_rules_fpgrowth)} rules)")
-    print(f"   Apriori: {apriori_time:.2f}s ({len(failure_rules_apriori)} rules)")
-    print(f"   Speedup: {apriori_time/fpgrowth_time:.2f}x")
-    
-    comparison_run.finish()
-    
-    # Phase 4: Evaluation
-    component_metrics = evaluate_rules(failure_rules_fpgrowth, transactions, labels)
-    
-    # Phase 5: Model Registry
-    register_model()
+    # Phase 5: Register Best Model
+    best_algorithm = 'fpgrowth' if best_model == 'FP-Growth' else 'apriori'
+    register_best_model('predictive-maintenance-best-model', best_algorithm)
     
     # Phase 6: Production Monitoring
     simulate_production_monitoring(num_predictions=100)
     
-    # Final summary
+    # Final Summary
     print("\n" + "="*80)
-    print("✅ MLOPS PIPELINE COMPLETE!")
+    print("✅ COMPLETE MLOPS PIPELINE FINISHED!")
     print("="*80)
-    print(f"\n📊 View your complete MLOps project at:")
+    print(f"\n🎯 Best Model: {best_model}")
+    print(f"\n📊 View Complete Dashboard:")
     print(f"   https://wandb.ai/{ENTITY_NAME}/{PROJECT_NAME}")
-    print("\n🔗 Available dashboards:")
-    print("   - Data Versioning & Artifacts")
-    print("   - Experiment Tracking & Comparisons")
-    print("   - Model Performance Metrics")
-    print("   - Model Registry")
-    print("   - Production Monitoring")
+    print("\n📈 Available Visualizations:")
+    print("   ✓ Dataset Overview & Statistics")
+    print("   ✓ Transaction Analysis")
+    print("   ✓ Support vs Confidence (Gradient Color by Lift)")
+    print("   ✓ Top 10 Rules by Confidence")
+    print("   ✓ Distribution Plots (Support, Confidence, Lift)")
+    print("   ✓ Algorithm Performance Comparison")
+    print("   ✓ Best Rules Comparison")
+    print("   ✓ Production Monitoring Dashboard")
+    print("\n📊 Evaluation Metrics (Association Rules):")
+    print("   ✓ Support - Fraction of transactions containing itemset")
+    print("   ✓ Confidence - Likelihood of RHS given LHS")
+    print("   ✓ Lift - How much more often than independence")
+    print("\n🗂️  Artifacts & Versions:")
+    print("   ✓ Dataset Artifacts (v1.0)")
+    print("   ✓ Transaction Artifacts (v1.0)")
+    print("   ✓ Apriori Model (v1.0)")
+    print("   ✓ FP-Growth Model (v1.0)")
+    print("   ✓ Best Model (production)")
     print("\n" + "="*80)
 
 
 if __name__ == "__main__":
     main()
-        # ----------------------------------------
-    # Algorithm Performance Comparison
-    # ----------------------------------------
-    metrics = compare_model_performance(transactions, labels, failure_rules_apriori, failure_rules_fpgrowth)
-    plot_rule_distributions(failure_rules_apriori, failure_rules_fpgrowth)
-    summary_df = algorithm_summary(failure_rules_apriori, failure_rules_fpgrowth, apriori_time, fpgrowth_time)
-
-    # Log summary to W&B
-    comparison_run = wandb.init(project=PROJECT_NAME, entity=ENTITY_NAME, job_type="algorithm-comparison-analysis")
-    wandb.log({"algorithm_summary": wandb.Table(dataframe=summary_df)})
-    comparison_run.finish()
